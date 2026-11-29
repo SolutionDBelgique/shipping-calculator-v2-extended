@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: MK Transport Calculator V4
- * Version: 4.5.0
+ * Version: 4.5.1
  * Description: Calcul des frais de transport — prix par palette pour les dalles (grille France / Belgique), système au pourcentage par tranche (minimum 90 €) pour tous les autres produits, tarif de transport fixe optionnel par produit (bypass), avec montant spécifique France, forfaits produits métal (barrières 1 à 3 BE/FR, autres produits métal BE). Remplace Shipping Calculator V3 Extended.
  * Author: SolutionD Belgique
  * Requires at least: 5.8
@@ -14,7 +14,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('MK_V4_PLUGIN_DIR', plugin_dir_path(__FILE__));
-define('MK_V4_VERSION', '4.5.0');
+define('MK_V4_VERSION', '4.5.1');
 
 require_once MK_V4_PLUGIN_DIR . 'includes/class-mk-v4-data.php';
 require_once MK_V4_PLUGIN_DIR . 'includes/class-mk-v4-calculator.php';
