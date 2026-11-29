@@ -10,6 +10,10 @@
  * la quantité panier reste "nombre de palettes" pour les deux systèmes, mais chacun
  * l'utilise indépendamment — prix produit ici, frais de transport côté calculateur.
  *
+ * Promo WooCommerce : si le produit est en promo (dates respectées), le prix/m²
+ * appliqué est le plus bas entre le prix du palier et le prix promo
+ * (voir get_effective_price_per_m2()).
+ *
  * Réutilise volontairement les clés meta de v3 (_degressive_enabled,
  * _degressive_surface_per_pallet, _degressive_tiers) : les produits déjà configurés
  * du temps de v3-extended reprennent leurs paliers existants sans ressaisie.
@@ -71,31 +75,35 @@ class MK_V4_Degressive_Pricing {
     }
 
     /**
-     * Prix/m² le plus bas de la table dégressive (palier au volume le plus élevé).
-     * Point d'entrée unique pour le widget "Prix le plus bas" (MK Lowest Price Widget).
-     * Retourne null si le produit n'est pas dégressif ou n'a aucun palier configuré.
+     * Prix promo WooCommerce au m² si le produit est actuellement en promo
+     * (is_on_sale() respecte les dates « du / au »), sinon null.
+     *
+     * Lu sur une instance fraîche du produit, en contexte 'view' : c'est le prix
+     * affiché sur la fiche, y compris le prix de zone de WooCommerce Price Based
+     * on Country (qui filtre les getters en contexte 'view'). L'objet produit du
+     * panier n'est pas utilisé car son prix est réécrit par apply_degressive_price().
      */
-    public function get_lowest_price_per_m2($product_id) {
-        $config = $this->get_config($product_id);
+    private function get_promo_price_per_m2($product_id) {
+        $product = function_exists('wc_get_product') ? wc_get_product($product_id) : null;
 
-        if (!$config || empty($config['tiers'])) {
+        if (!$product || !$product->is_on_sale('view')) {
             return null;
         }
 
-        $prices = array_map(function ($tier) {
-            return (float) $tier['price_per_m2'];
-        }, $config['tiers']);
+        $sale_price = (float) $product->get_sale_price('view');
 
-        return $prices ? min($prices) : null;
+        return $sale_price > 0 ? $sale_price : null;
     }
 
     /**
-     * Prix unitaire (par palette) à appliquer sur la ligne panier : surface d'une
-     * palette x prix/m² du palier correspondant au nombre de palettes commandées.
-     * WooCommerce multiplie ensuite ce prix par la quantité (= nb de palettes)
-     * pour obtenir le sous-total de la ligne.
+     * Prix/m² effectif pour un nombre de palettes : prix du palier, ou prix promo
+     * s'il est plus bas. Le client paie toujours le prix le plus bas.
+     * Utilisé par le calcul du prix panier ET par l'affichage panier.
+     *
+     * @return array|null ['price' => float, 'tier_price' => float, 'promo' => bool]
+     *                    ou null si aucun palier ne correspond
      */
-    public function calculate_unit_price($product_id, $nb_palettes) {
+    private function get_effective_price_per_m2($product_id, $nb_palettes) {
         if ($nb_palettes <= 0) {
             return null;
         }
@@ -112,7 +120,59 @@ class MK_V4_Degressive_Pricing {
             return null;
         }
 
-        return $config['surface_per_pallet'] * (float) $tier['price_per_m2'];
+        $tier_price  = (float) $tier['price_per_m2'];
+        $promo_price = $this->get_promo_price_per_m2($product_id);
+        $use_promo   = $promo_price !== null && $promo_price < $tier_price;
+
+        return [
+            'price'      => $use_promo ? $promo_price : $tier_price,
+            'tier_price' => $tier_price,
+            'promo'      => $use_promo,
+        ];
+    }
+
+    /**
+     * Prix/m² le plus bas possible : palier au volume le plus élevé, ou prix
+     * promo s'il est plus bas.
+     * Point d'entrée unique pour le widget "Prix le plus bas" (MK Lowest Price Widget).
+     * Retourne null si le produit n'est pas dégressif ou n'a aucun palier configuré.
+     */
+    public function get_lowest_price_per_m2($product_id) {
+        $config = $this->get_config($product_id);
+
+        if (!$config || empty($config['tiers'])) {
+            return null;
+        }
+
+        $prices = array_map(function ($tier) {
+            return (float) $tier['price_per_m2'];
+        }, $config['tiers']);
+
+        $promo_price = $this->get_promo_price_per_m2($product_id);
+        if ($promo_price !== null) {
+            $prices[] = $promo_price;
+        }
+
+        return $prices ? min($prices) : null;
+    }
+
+    /**
+     * Prix unitaire (par palette) à appliquer sur la ligne panier : surface d'une
+     * palette x prix/m² effectif (palier correspondant au nombre de palettes
+     * commandées, ou prix promo s'il est plus bas).
+     * WooCommerce multiplie ensuite ce prix par la quantité (= nb de palettes)
+     * pour obtenir le sous-total de la ligne.
+     */
+    public function calculate_unit_price($product_id, $nb_palettes) {
+        $effective = $this->get_effective_price_per_m2($product_id, $nb_palettes);
+
+        if ($effective === null) {
+            return null;
+        }
+
+        $config = $this->get_config($product_id);
+
+        return $config['surface_per_pallet'] * $effective['price'];
     }
 
     public function apply_degressive_price($cart) {
@@ -141,26 +201,24 @@ class MK_V4_Degressive_Pricing {
 
         $nb_palettes = (int) $cart_item['quantity'];
         $config = $this->get_config($product_id);
+        $effective = $this->get_effective_price_per_m2($product_id, $nb_palettes);
 
-        if (!$config) {
+        if (!$config || $effective === null) {
             return $item_data;
         }
 
-        $tier = $this->find_tier($config['tiers'], $nb_palettes);
-
-        if ($tier) {
-            $m2 = $nb_palettes * $config['surface_per_pallet'];
-            $item_data[] = [
-                'key' => 'Surface',
-                'value' => sprintf(
-                    '%d m² (%d palette%s) — %s/m²',
-                    $m2,
-                    $nb_palettes,
-                    $nb_palettes > 1 ? 's' : '',
-                    wc_price($tier['price_per_m2'])
-                ),
-            ];
-        }
+        $m2 = $nb_palettes * $config['surface_per_pallet'];
+        $item_data[] = [
+            'key' => 'Surface',
+            'value' => sprintf(
+                '%d m² (%d palette%s) — %s/m²%s',
+                $m2,
+                $nb_palettes,
+                $nb_palettes > 1 ? 's' : '',
+                wc_price($effective['price']),
+                $effective['promo'] ? ' (prix promo)' : ''
+            ),
+        ];
 
         return $item_data;
     }
