@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: MK Transport Calculator V4
- * Version: 4.5.1
+ * Version: 4.5.2
  * Description: Calcul des frais de transport — prix par palette pour les dalles (grille France / Belgique), système au pourcentage par tranche (minimum 90 €) pour tous les autres produits, tarif de transport fixe optionnel par produit (bypass), avec montant spécifique France, forfaits produits métal (barrières 1 à 3 BE/FR, autres produits métal BE). Remplace Shipping Calculator V3 Extended.
  * Author: SolutionD Belgique
  * Requires at least: 5.8
@@ -14,7 +14,7 @@ if (!defined('ABSPATH')) {
 }
 
 define('MK_V4_PLUGIN_DIR', plugin_dir_path(__FILE__));
-define('MK_V4_VERSION', '4.5.1');
+define('MK_V4_VERSION', '4.5.2');
 
 require_once MK_V4_PLUGIN_DIR . 'includes/class-mk-v4-data.php';
 require_once MK_V4_PLUGIN_DIR . 'includes/class-mk-v4-calculator.php';
@@ -32,6 +32,33 @@ add_action('plugins_loaded', function () {
     $updater->init();
 });
 // ===== FIN Mise à jour automatique =====
+
+/**
+ * Vide le cache des frais de livraison de WooCommerce.
+ *
+ * WooCommerce mémorise les tarifs calculés pour un panier (session client) tant que
+ * le contenu et l'adresse ne changent pas : le filtre woocommerce_package_rates n'est
+ * alors pas rappelé. Après un changement de réglage MK Transport (catégories métal,
+ * forfaits, champs produit), un panier déjà ouvert garderait l'ancien montant.
+ * Changer la version de transient « shipping » invalide ces tarifs mémorisés : ils
+ * sont recalculés au prochain affichage du panier ou de la commande.
+ */
+function mk_v4_flush_shipping_cache() {
+    if (class_exists('WC_Cache_Helper')) {
+        WC_Cache_Helper::get_transient_version('shipping', true);
+    }
+}
+
+// Après une mise à jour du plugin : les règles de calcul ont pu changer
+add_action('admin_init', function () {
+    if (get_option('mk_v4_installed_version') !== MK_V4_VERSION) {
+        mk_v4_flush_shipping_cache();
+        update_option('mk_v4_installed_version', MK_V4_VERSION);
+    }
+});
+
+// Enregistrement d'un produit : catégorie, tarif fixe ou « Palette complète » ont pu changer
+add_action('woocommerce_process_product_meta', 'mk_v4_flush_shipping_cache', 99);
 
 // Vérifier WooCommerce
 add_action('admin_init', function () {

@@ -58,7 +58,10 @@ class MK_V4_Admin {
             if (isset($_POST['mk_v4_metal_forfait']) && is_numeric(str_replace(',', '.', $_POST['mk_v4_metal_forfait']))) {
                 update_option(MK_V4_Calculator::METAL_FORFAIT_OPTION, (float) str_replace(',', '.', $_POST['mk_v4_metal_forfait']));
             }
-            echo '<div class="notice notice-success"><p>Réglages enregistrés.</p></div>';
+
+            // Les paniers déjà ouverts doivent être recalculés avec les nouveaux réglages
+            mk_v4_flush_shipping_cache();
+            echo '<div class="notice notice-success"><p>Réglages enregistrés. Les frais de livraison des paniers en cours seront recalculés.</p></div>';
         }
 
         ?>
